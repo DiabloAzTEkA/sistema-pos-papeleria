@@ -1,4 +1,5 @@
 import customtkinter as ctk
+from gui.pantalla_inventario import PantallaInventario
 
 class MenuPrincipal:
     def __init__(self, datos_usuario):
@@ -48,7 +49,12 @@ class MenuPrincipal:
         print("Cargando modulo de ventas...")
         
     def abrir_productos(self):
-        print("Cargando modulo de inventario...")
+    # 1. Limpiar el area de contenido principal (destruir lo que haya actualmente)
+        for widget in self.frame_contenido.winfo_children():
+            widget.destroy()
+
+    # 2. Instanciar la pantalla de inventario dentro del frame de contenido
+        PantallaInventario(self.frame_contenido)
         
     def abrir_graficas(self):
         print("Cargando modulo de graficas...")
