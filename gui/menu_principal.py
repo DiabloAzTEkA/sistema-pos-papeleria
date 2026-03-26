@@ -35,8 +35,13 @@ class MenuPrincipal:
         self.boton_graficas = ctk.CTkButton(self.frame_sidebar, text="Dashboard / Ganancias", command=self.abrir_graficas)
         self.boton_graficas.grid(row=4, column=0, padx=20, pady=10)
         
-        self.boton_salir = ctk.CTkButton(self.frame_sidebar, text="Cerrar Sesion", fg_color="#d32f2f", hover_color="#b71c1c", command=self.cerrar_sesion)
-        self.boton_salir.grid(row=6, column=0, padx=20, pady=20, sticky="s")
+       # Boton para cerrar sesion (regresar al login)
+        self.boton_cerrar_sesion = ctk.CTkButton(self.frame_sidebar, text="Cerrar Sesión", fg_color="#f57c00", hover_color="#e65100", command=self.cerrar_sesion)
+        self.boton_cerrar_sesion.grid(row=5, column=0, padx=20, pady=(10, 5), sticky="s")
+        
+        # Boton para salir del programa por completo
+        self.boton_salir_programa = ctk.CTkButton(self.frame_sidebar, text="Salir del Programa", fg_color="#d32f2f", hover_color="#b71c1c", command=self.salir_programa)
+        self.boton_salir_programa.grid(row=6, column=0, padx=20, pady=(5, 20), sticky="s")
         
         
         self.frame_contenido = ctk.CTkFrame(self.ventana, corner_radius=10)
@@ -60,7 +65,20 @@ class MenuPrincipal:
         print("Cargando modulo de graficas...")
 
     def cerrar_sesion(self):
+        # 1. Destruimos la ventana principal actual
         self.ventana.destroy()
+        
+        # 2. Importamos la ventana de login de forma local para evitar errores de importacion circular
+        from gui.login import VentanaLogin
+        
+        # 3. Instanciamos y ejecutamos el login nuevamente
+        login = VentanaLogin()
+        login.ejecutar()
+
+    def salir_programa(self):
+        # Destruye la ventana y termina el proceso de Python
+        self.ventana.destroy()
+        print("Sistema cerrado correctamente.")
 
     def ejecutar(self):
         self.ventana.mainloop()
