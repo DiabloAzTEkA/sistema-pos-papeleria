@@ -36,24 +36,30 @@ def registrar_venta(id_usuario, id_cliente, total, monto_recibido, cambio_devuel
             cursor = conexion.cursor()
             conexion.autocommit = False 
             
+            # Registrar la venta principal
             sql_venta = """INSERT INTO ventas (id_usuario, id_cliente, fecha_hora, total, estado, monto_recibido, cambio_devuelto) 
                            OUTPUT INSERTED.id_venta VALUES (?, ?, GETDATE(), ?, 'Completada', ?, ?)"""
             cursor.execute(sql_venta, (id_usuario, id_cliente, total, monto_recibido, cambio_devuelto))
             id_venta = cursor.fetchone()[0]
             
-            sql_detalle = "INSERT INTO detalle_de_ventas (id_venta, id_producto, cantidad, precio_unitario, subtotal, cantidad_devuelta) VALUES (?, ?, ?, ?, ?, 0)"
-            sql_stock = "UPDATE productos_y_servicios SET stock_actual = stock_actual - ? WHERE id_producto = ?"
+            # Insertar solo los detalles de la venta (sin tocar el stock, ya que el trigger se encargara de eso)
+            sql_detalle = """INSERT INTO detalle_de_ventas (id_venta, id_producto, cantidad, precio_unitario, subtotal, cantidad_devuelta) 
+                             VALUES (?, ?, ?, ?, ?, 0)"""
             
             for item in lista_productos:
                 cursor.execute(sql_detalle, (id_venta, item['id_producto'], item['cantidad'], item['precio_unitario'], item['subtotal']))
-                cursor.execute(sql_stock, (item['cantidad'], item['id_producto']))
             
+            #Confirmar la transaccion
             conexion.commit()
-            print(f"\nVenta #{id_venta} registrada con exito. Inventario actualizado.")
+            print(f"\nVenta #{id_venta} registrada con éxito. Inventario actualizado por Trigger.")
+            return id_venta
+            
         except Exception as e:
             conexion.rollback()
-            print(f"\nError al registrar la venta. Transaccion cancelada: {e}")
+            print(f"\nError al registrar la venta. Transacción cancelada: {e}")
+            return None
         finally:
             conexion.autocommit = True 
             conexion.close()
-            
+
+       

@@ -1,5 +1,6 @@
 import customtkinter as ctk
 from gui.pantalla_inventario import PantallaInventario
+from gui.pantalla_ventas import PantallaVentas
 
 class MenuPrincipal:
     def __init__(self, datos_usuario):
@@ -51,7 +52,12 @@ class MenuPrincipal:
         self.etiqueta_bienvenida.pack(expand=True)
 
     def abrir_ventas(self):
-        print("Cargando modulo de ventas...")
+    # 1. Limpiar el area de contenido
+        for widget in self.frame_contenido.winfo_children():
+            widget.destroy()
+
+    # 2. Instanciar la pantalla de ventas pasándole el usuario actual
+        PantallaVentas(self.frame_contenido, self.usuario_actual)
         
     def abrir_productos(self):
     # 1. Limpiar el area de contenido principal (destruir lo que haya actualmente)
@@ -82,3 +88,6 @@ class MenuPrincipal:
 
     def ejecutar(self):
         self.ventana.mainloop()
+
+
+

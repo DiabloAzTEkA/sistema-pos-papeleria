@@ -80,11 +80,8 @@ def obtener_productos():
     if conexion:
         try:
             cursor = conexion.cursor()
-            sql = """SELECT p.id_producto, p.codigo_barras, p.descripcion, p.precio_venta, p.stock_actual, 
-                            c.nombre_categoria, pr.nombre_empresa
-                     FROM productos_y_servicios p
-                     LEFT JOIN categorias c ON p.id_categoria = c.id_categoria
-                     LEFT JOIN proveedores pr ON p.id_proveedor = pr.id_proveedor"""
+            # Python solo consulta la vista como si fuera una tabla sencilla
+            sql = "SELECT * FROM vw_CatalogoProductos"
             cursor.execute(sql)
             productos = cursor.fetchall()
         except Exception as e:
@@ -106,6 +103,24 @@ def obtener_producto_por_id(id_producto):
             producto = cursor.fetchone()
         except Exception as e:
             print(f"Error al buscar producto: {e}")
+        finally:
+            conexion.close()
+    return producto
+
+def obtener_producto_por_codigo(codigo_barras):
+    conexion = conectar()
+    producto = None
+    if conexion:
+        try:
+            cursor = conexion.cursor()
+            sql = """SELECT id_producto, descripcion, precio_venta, stock_actual 
+                     FROM productos_y_servicios 
+                     WHERE codigo_barras = ?"""
+            # Pasamos el codigo estrictamente como texto (string)
+            cursor.execute(sql, (str(codigo_barras),))
+            producto = cursor.fetchone()
+        except Exception as e:
+            print(f"Error al buscar producto por codigo: {e}")
         finally:
             conexion.close()
     return producto
