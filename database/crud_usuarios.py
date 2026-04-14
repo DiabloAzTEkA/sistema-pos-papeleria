@@ -1,4 +1,8 @@
 from database.conexion import conectar
+from collections import namedtuple
+
+# 1. Definimos la estructura del Usuario aquí arriba para que sea a prueba de fallos
+Usuario = namedtuple('Usuario', ['id_usuario', 'nombre_completo', 'username', 'rol'])
 
 def crear_usuario(nombre_completo, username, password, rol):
     conexion = conectar()
@@ -16,18 +20,23 @@ def crear_usuario(nombre_completo, username, password, rol):
 
 def obtener_usuarios():
     conexion = conectar()
-    usuarios = []
+    lista_usuarios = [] # 2. Cambiamos el nombre de la lista para no confundir a Python
     if conexion:
         try:
             cursor = conexion.cursor()
-            sql = "SELECT id_usuario, nombre_completo, username, rol FROM usuarios"
+            sql = "SELECT id_usuario, nombre_completo, username, rol FROM usuarios WHERE estado = 'Activo'"
             cursor.execute(sql)
-            usuarios = cursor.fetchall()
+            filas = cursor.fetchall()
+            
+            for fila in filas:
+                # 3. Usamos Usuario (con U mayúscula) que es la estructura que creamos arriba
+                lista_usuarios.append(Usuario(fila[0], fila[1], fila[2], fila[3]))
+                
         except Exception as e:
-            print(f"Error al obtener usuarios: {e}")
+            print(f"Error crítico al obtener usuarios: {e}")
         finally:
             conexion.close()
-    return usuarios
+    return lista_usuarios # Devolvemos la lista correcta
 
 def actualizar_usuario(id_usuario, nombre_completo, username, rol):
     conexion = conectar()
@@ -48,14 +57,17 @@ def eliminar_usuario(id_usuario):
     if conexion:
         try:
             cursor = conexion.cursor()
-            sql = "DELETE FROM usuarios WHERE id_usuario = ?"
+            # EN LUGAR DE DELETE, HACEMOS UN UPDATE
+            sql = "UPDATE usuarios SET estado = 'Inactivo' WHERE id_usuario = ?"
             cursor.execute(sql, (id_usuario,))
             conexion.commit()
-            print(f"Eliminacion exitosa: Usuario ID {id_usuario}.")
+            return True, "El usuario ha sido dado de baja exitosamente (Inactivo)."
         except Exception as e:
-            print(f"Error al eliminar usuario: {e}")
+            conexion.rollback()
+            return False, f"Error en BD al intentar dar de baja: {e}"
         finally:
             conexion.close()
+    return False, "No hay conexión a la base de datos."
 
 def verificar_login(username, password):
     conexion = conectar()
@@ -63,7 +75,8 @@ def verificar_login(username, password):
     if conexion:
         try:
             cursor = conexion.cursor()
-            sql = "SELECT id_usuario, nombre_completo, rol FROM usuarios WHERE username = ? AND password = ?"
+            # Ejemplo de cómo debe quedar tu consulta de Login
+            sql = "SELECT id_usuario, nombre_completo, username, password, rol FROM usuarios WHERE username = ? AND password = ? AND estado = 'Activo'"
             cursor.execute(sql, (username, password))
             usuario = cursor.fetchone()
         except Exception as e:
