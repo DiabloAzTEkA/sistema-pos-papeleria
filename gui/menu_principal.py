@@ -10,8 +10,10 @@ class MenuPrincipal:
         
         self.ventana = ctk.CTk()
         self.ventana.title("Sistema POS - Papelería Pape")
-        self.ventana.geometry("1100x700")
-        self.ventana.eval('tk::PlaceWindow . center')
+        self.ventana.geometry("1280x720") # Tamaño base por si se minimiza
+        
+        # --- NUEVA LÍNEA: Maximizar la ventana nativamente en Windows
+        self.ventana.after(0, lambda: self.ventana.state('zoomed'))
         
         # Configuración del grid: Columna 0 (Menú) no se expande, Columna 1 (Contenido) sí
         self.ventana.grid_rowconfigure(0, weight=1)

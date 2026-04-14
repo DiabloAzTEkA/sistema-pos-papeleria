@@ -21,6 +21,23 @@ class VentanaLogin:
         # Campo de Contraseña (con el parametro show para ocultar el texto)
         self.entrada_password = ctk.CTkEntry(self.ventana, placeholder_text="Contraseña", width=250, show="*")
         self.entrada_password.pack(pady=10)
+
+        self.pass_visible = False # Variable para rastrear el estado
+        
+       # Creamos un botón transparente que parece un texto interactivo
+        self.boton_ver_pass = ctk.CTkButton(
+            self.ventana, # <--- ¡ESTA ES LA LÍNEA CORREGIDA!
+            text="👁️ Mostrar", 
+            width=80, 
+            fg_color="transparent", 
+            hover_color="#333333", 
+            command=self.alternar_password
+        )
+        self.boton_ver_pass.pack(pady=(5, 10))
+
+        # Permitir iniciar sesión presionando Enter en cualquiera de los campos
+        self.entrada_usuario.bind("<Return>", lambda event: self.verificar_credenciales())
+        self.entrada_password.bind("<Return>", lambda event: self.verificar_credenciales())
         
         # Etiqueta para mostrar mensajes de error
         self.etiqueta_mensaje = ctk.CTkLabel(self.ventana, text="", text_color="red")
@@ -30,7 +47,7 @@ class VentanaLogin:
         self.boton_login = ctk.CTkButton(self.ventana, text="Iniciar Sesion", command=self.verificar_credenciales)
         self.boton_login.pack(pady=20)
         
-    def verificar_credenciales(self):
+    def verificar_credenciales(self, event=None):
         user = self.entrada_usuario.get()
         password = self.entrada_password.get()
         
@@ -51,3 +68,16 @@ class VentanaLogin:
                 
     def ejecutar(self):
         self.ventana.mainloop()
+
+    def alternar_password(self):
+        # Invertimos el estado lógico (Si era False ahora es True, y viceversa)
+        self.pass_visible = not self.pass_visible
+        
+        if self.pass_visible:
+            # Quitamos el enmascaramiento y cambiamos el texto del botón
+            self.entrada_password.configure(show="")
+            self.boton_ver_pass.configure(text="🙈 Ocultar")
+        else:
+            # Volvemos a poner el asterisco y regresamos al icono original
+            self.entrada_password.configure(show="*")
+            self.boton_ver_pass.configure(text="👁️ Mostrar")
