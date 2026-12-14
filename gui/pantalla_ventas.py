@@ -1,382 +1,764 @@
-import customtkinter as ctk
-from tkinter import ttk, messagebox
-import os
+"""Pantalla de Punto de Venta (POS) nativa, rápida y completa."""
 from datetime import datetime
+import logging
+import os
+import tkinter as tk
+from tkinter import messagebox
+
 from fpdf import FPDF
 
 import database.crud_inventario as inventario
 import database.crud_operaciones as operaciones
+import database.crud_promociones as crud_promociones
+from gui import tema
+from gui.componentes import (
+    BotonPlano,
+    EncabezadoModulo,
+    EntradaModerna,
+    TablaModerna,
+    centrar_ventana,
+    mostrar_toast,
+)
+from rutas import carpeta_datos, ruta_recurso
+
+log = logging.getLogger(__name__)
+
+ID_PUBLICO_GENERAL = 1
+NOMBRE_PUBLICO_GENERAL = "Público General"
+
+
+def _texto_pdf(texto: str) -> str:
+    return str(texto or "").encode("latin-1", "replace").decode("latin-1")
+
 
 class PantallaVentas:
     def __init__(self, frame_padre, usuario_actual):
         self.usuario_actual = usuario_actual
-        self.carrito = [] 
+        self.carrito: list[dict] = []
         self.total_venta = 0.0
-        
-        self.frame = ctk.CTkFrame(frame_padre, corner_radius=0, fg_color="transparent")
-        self.frame.pack(fill="both", expand=True)
-        
-        # Titulo - Agregamos anchor="n" para pegarlo arriba
-        self.etiqueta_titulo = ctk.CTkLabel(self.frame, text="Punto de Venta", font=ctk.CTkFont(size=20, weight="bold"))
-        self.etiqueta_titulo.pack(pady=(10, 5), anchor="n") 
+        self.id_cliente = ID_PUBLICO_GENERAL
+        self.modal: tk.Toplevel | None = None
+        self.procesando = False
 
-        # --- PANEL SUPERIOR: ENTRADA DE DATOS ---
-        # Agregamos anchor="n" al pack para pegar el panel completo arriba
-        self.frame_entrada = ctk.CTkFrame(self.frame)
-        self.frame_entrada.pack(fill="x", padx=20, pady=5, anchor="n") 
-        
-        # --- NUEVA LÓGICA DEL COMBOBOX DE CLIENTES ---
-        # Asegúrate de tener esta lógica correcta. El error del botón viene de aquí.
+        self.frame = tk.Frame(frame_padre, bg=tema.PANEL)
+        self.frame.pack(fill="both", expand=True, padx=18, pady=14)
+
+        # --- ENCABEZADO ---
+        enc = EncabezadoModulo(
+            self.frame,
+            titulo="Punto de Venta",
+            subtitulo=f"Cajero: {usuario_actual.nombre_completo}  ·  F2: Catálogo  ·  F12: Cobrar",
+            color_acento=tema.EXITO,
+        )
+        enc.pack(fill="x", pady=(0, 12))
+
+        BotonPlano(
+            enc.zona_acciones,
+            text="Historial de Ventas",
+            bg=tema.SECUNDARIO,
+            hover=tema.SECUNDARIO_HOVER,
+            font=tema.fuente(9, True),
+            padx=12,
+            pady=6,
+            command=self.abrir_historial_ventas,
+        ).pack(side="right")
+
+        # --- PANEL DE CAPTURA ---
+        captura = tk.Frame(
+            self.frame, bg=tema.TARJETA, highlightthickness=1, highlightbackground=tema.BORDE
+        )
+        captura.pack(fill="x", pady=(0, 10))
+        captura.grid_columnconfigure(1, weight=1)
+
+        # Fila 0: Cliente
+        tk.Label(
+            captura, text="Cliente", font=tema.fuente(9, True), fg=tema.TEXTO_SECUNDARIO, bg=tema.TARJETA
+        ).grid(row=0, column=0, padx=(14, 10), pady=(12, 6), sticky="w")
+
+        fila_cli = tk.Frame(captura, bg=tema.TARJETA)
+        fila_cli.grid(row=0, column=1, columnspan=4, padx=(0, 14), pady=(12, 6), sticky="ew")
+
+        self.entrada_cliente = EntradaModerna(fila_cli, state="readonly", width=34, pady=5)
+        self.entrada_cliente.pack(side="left", padx=(0, 8))
+        self.entrada_cliente.set(NOMBRE_PUBLICO_GENERAL)
+
+        BotonPlano(
+            fila_cli,
+            text="Buscar Cliente",
+            bg=tema.PRIMARIO,
+            hover=tema.PRIMARIO_HOVER,
+            font=tema.fuente(9, True),
+            padx=12,
+            pady=5,
+            command=self.abrir_modal_clientes,
+        ).pack(side="left", padx=(0, 6))
+
+        BotonPlano(
+            fila_cli,
+            text="Público General",
+            bg=tema.SECUNDARIO,
+            hover=tema.SECUNDARIO_HOVER,
+            font=tema.fuente(9),
+            padx=10,
+            pady=5,
+            command=lambda: self.cliente_seleccionado((ID_PUBLICO_GENERAL, NOMBRE_PUBLICO_GENERAL)),
+        ).pack(side="left")
+
+        # Fila 1: Código + Catálogo + Cantidad + Agregar
+        tk.Label(
+            captura, text="Artículo", font=tema.fuente(9, True), fg=tema.TEXTO_SECUNDARIO, bg=tema.TARJETA
+        ).grid(row=1, column=0, padx=(14, 10), pady=(4, 12), sticky="w")
+
+        self.entrada_codigo = EntradaModerna(
+            captura,
+            placeholder="Escanea código de barras o presiona F2 para catálogo...",
+            font=tema.fuente(11),
+            pady=6,
+        )
+        self.entrada_codigo.grid(row=1, column=1, padx=(0, 8), pady=(4, 12), sticky="ew")
+        self.entrada_codigo.bind_input("<Return>", self.agregar_al_carrito)
+
+        BotonPlano(
+            captura,
+            text="Catálogo (F2)",
+            bg=tema.SECUNDARIO,
+            hover=tema.SECUNDARIO_HOVER,
+            font=tema.fuente(9, True),
+            padx=12,
+            pady=7,
+            command=self.abrir_modal_productos,
+        ).grid(row=1, column=2, padx=(0, 8), pady=(4, 12))
+
+        caja_cant = tk.Frame(captura, bg=tema.TARJETA)
+        caja_cant.grid(row=1, column=3, padx=(0, 8), pady=(4, 12))
+        tk.Label(
+            caja_cant, text="Cant.", font=tema.fuente(9, True), fg=tema.TEXTO_SUAVE, bg=tema.TARJETA
+        ).pack(side="left", padx=(0, 6))
+        self.entrada_cantidad = EntradaModerna(
+            caja_cant, font=tema.fuente(11, True), justify="center", width=6, pady=6
+        )
+        self.entrada_cantidad.pack(side="left")
+        self.entrada_cantidad.set("1")
+        self.entrada_cantidad.bind_input("<Return>", self.agregar_al_carrito)
+
+        BotonPlano(
+            captura,
+            text="+ Agregar",
+            bg=tema.PRIMARIO,
+            hover=tema.PRIMARIO_HOVER,
+            font=tema.fuente(10, True),
+            padx=16,
+            pady=7,
+            command=self.agregar_al_carrito,
+        ).grid(row=1, column=4, padx=(0, 14), pady=(4, 12))
+
+        # --- TABLA DE CARRITO ---
+        self.tabla = TablaModerna(
+            self.frame,
+            columnas=[
+                ("codigo", "Código", 130, "center"),
+                ("desc", "Descripción del Artículo", 360, "w"),
+                ("cant", "Cant.", 75, "center"),
+                ("precio", "Precio U.", 110, "e"),
+                ("subtotal", "Subtotal", 120, "e"),
+            ],
+            mostrar_busqueda=False,
+            paginada=False,
+            permitir_exportar=False,
+            altura=10,
+            on_suprimir=self.quitar_seleccionado,
+        )
+        self.tabla.pack(fill="both", expand=True, pady=(0, 10))
+
+        # --- BARRA DE COBRO ---
+        cobro = tk.Frame(
+            self.frame, bg=tema.TARJETA, highlightthickness=1, highlightbackground=tema.BORDE
+        )
+        cobro.pack(fill="x")
+
+        izq = tk.Frame(cobro, bg=tema.TARJETA)
+        izq.pack(side="left", padx=14, pady=12)
+
+        BotonPlano(
+            izq, text="− 1", bg=tema.SECUNDARIO, hover=tema.SECUNDARIO_HOVER, padx=12, pady=7,
+            command=lambda: self.ajustar_cantidad(-1),
+        ).pack(side="left", padx=(0, 4))
+        BotonPlano(
+            izq, text="+ 1", bg=tema.SECUNDARIO, hover=tema.SECUNDARIO_HOVER, padx=12, pady=7,
+            command=lambda: self.ajustar_cantidad(1),
+        ).pack(side="left", padx=(0, 10))
+        BotonPlano(
+            izq, text="Quitar (Supr)", bg=tema.SECUNDARIO, hover=tema.PELIGRO_HOVER, font=tema.fuente(9, True),
+            padx=12, pady=7, command=self.quitar_seleccionado,
+        ).pack(side="left", padx=(0, 6))
+        BotonPlano(
+            izq, text="Cancelar venta", bg=tema.PELIGRO_FONDO, hover=tema.PELIGRO_HOVER, fg="#fca5a5",
+            border_color=tema.PELIGRO, font=tema.fuente(9, True), padx=12, pady=7, command=self.cancelar_venta,
+        ).pack(side="left")
+
+        BotonPlano(
+            cobro,
+            text="Cobrar (F12)",
+            bg=tema.EXITO,
+            hover=tema.EXITO_HOVER,
+            font=tema.fuente(13, True),
+            padx=26,
+            pady=12,
+            command=self.abrir_ventana_cobro,
+        ).pack(side="right", padx=14, pady=10)
+
+        caja_tot = tk.Frame(cobro, bg=tema.TARJETA)
+        caja_tot.pack(side="right", padx=(10, 16), pady=6)
+
+        self.etiqueta_articulos = tk.Label(
+            caja_tot, text="TOTAL · 0 artículos", font=tema.fuente(8, True), fg=tema.TEXTO_SUAVE, bg=tema.TARJETA, anchor="e"
+        )
+        self.etiqueta_articulos.pack(fill="x")
+        self.etiqueta_total = tk.Label(
+            caja_tot, text="$0.00", font=tema.fuente(24, True), fg=tema.EXITO, bg=tema.TARJETA, anchor="e"
+        )
+        self.etiqueta_total.pack(fill="x")
+
+        self.activar_atajos()
+        self.frame.after(50, self.entrada_codigo.focus_input)
+
+    def activar_atajos(self):
+        raiz = self.frame.winfo_toplevel()
+        raiz.bind("<F12>", lambda _e: self.abrir_ventana_cobro())
+        raiz.bind("<F2>", lambda _e: self.abrir_modal_productos())
+
+    def refrescar(self):
+        self.entrada_codigo.focus_input()
+
+    def _actualizar_total(self):
+        self.total_venta = round(sum(item["subtotal"] for item in self.carrito), 2)
+        piezas = sum(item["cantidad"] for item in self.carrito)
+        self.etiqueta_total.configure(text=f"${self.total_venta:,.2f}")
+        sufijo = "artículo" if piezas == 1 else "artículos"
+        self.etiqueta_articulos.configure(text=f"TOTAL · {piezas:g} {sufijo}")
+
+    def _redibujar_tabla(self):
+        filas = []
+        metas = []
+        for idx, item in enumerate(self.carrito):
+            filas.append(
+                (
+                    item["codigo"],
+                    item["descripcion"],
+                    f"{item['cantidad']:g}",
+                    f"${item['precio_unitario']:,.2f}",
+                    f"${item['subtotal']:,.2f}",
+                )
+            )
+            metas.append(idx)
+
+        self.tabla.cargar_datos(
+            filas,
+            metas=metas,
+            tags_fn=lambda v, _m: "exito" if "[OFERTA" in v[1] else None,
+        )
+        self._actualizar_total()
+
+    def _limpiar_captura(self):
+        self.entrada_codigo.clear()
+        self.entrada_cantidad.set("1")
+        self.entrada_codigo.focus_input()
+
+    # --- CLIENTES Y CATÁLOGO ---
+    def abrir_modal_clientes(self):
+        clientes_db = operaciones.obtener_clientes()
+        if not clientes_db:
+            mostrar_toast(self.frame.winfo_toplevel(), "No hay clientes registrados.", "aviso")
+            return
+        datos = [(c.id_cliente, c.razon_social, c.rfc or "—") for c in clientes_db]
+        from gui.modal_buscador import ModalBuscador
+
+        ModalBuscador(
+            parent=self.frame.winfo_toplevel(),
+            titulo="Buscador de Clientes",
+            columnas=("ID", "Razón Social", "RFC"),
+            anchos=[60, 340, 160],
+            datos=datos,
+            callback=self.cliente_seleccionado,
+        )
+
+    def cliente_seleccionado(self, valores):
         try:
-            clientes_db = operaciones.obtener_clientes()
-            # Creamos el diccionario. OPCIÓN POR DEFECTO IMPORTANTE.
-            self.diccionario_clientes = {"Cliente Único (Público General)": 1} 
-            
-            if clientes_db:
-                for c in clientes_db:
-                    # Rellenamos el diccionario: Nombre visual -> ID real
-                    self.diccionario_clientes[c.razon_social] = c.id_cliente
-        except:
-            print("Error cargando clientes. Usando valor por defecto.")
-            self.diccionario_clientes = {"Cliente Único (Público General)": 1} 
-                
-        # Extraemos solo los nombres para la lista visual
-        lista_nombres = list(self.diccionario_clientes.keys())
-        
-        # Reducimos pady a 5 para compactar
-        ctk.CTkLabel(self.frame_entrada, text="Cliente:").grid(row=0, column=0, padx=10, pady=5, sticky="w")
-        self.combo_cliente = ctk.CTkComboBox(self.frame_entrada, width=280, values=lista_nombres)
-        self.combo_cliente.grid(row=0, column=1, padx=10, pady=5)
-        self.combo_cliente.set("Cliente Único (Público General)") # Se queda marcada por defecto
-        
-        # -- Fila del producto --
-        # Reducimos pady a 5 para compactar
-        ctk.CTkLabel(self.frame_entrada, text="Código de Barras:").grid(row=1, column=0, padx=10, pady=5, sticky="w")
-        self.entrada_codigo = ctk.CTkEntry(self.frame_entrada, width=200)
-        self.entrada_codigo.grid(row=1, column=1, padx=10, pady=5)
-        self.entrada_codigo.bind("<Return>", self.agregar_al_carrito) # El lector dispara el Enter
-        
-        ctk.CTkLabel(self.frame_entrada, text="Cantidad:").grid(row=1, column=2, padx=10, pady=5, sticky="w")
-        self.entrada_cantidad = ctk.CTkEntry(self.frame_entrada, width=80)
-        self.entrada_cantidad.grid(row=1, column=3, padx=10, pady=5)
-        self.entrada_cantidad.insert(0, "1")
-        
-        # Ponemos el foco en la caja de texto
-        self.entrada_codigo.focus()
-        
+            self.id_cliente = int(valores[0])
+        except (TypeError, ValueError):
+            self.id_cliente = ID_PUBLICO_GENERAL
+        self.entrada_cliente.set(valores[1])
 
+    def abrir_modal_productos(self):
+        if not self.frame.winfo_exists():
+            return
+        prods = inventario.obtener_productos()
+        if not prods:
+            mostrar_toast(self.frame.winfo_toplevel(), "No hay artículos en inventario.", "aviso")
+            return
+        datos = [
+            (
+                p.codigo_barras,
+                p.descripcion,
+                p.categoria,
+                f"${float(p.precio_venta):,.2f}",
+                "Servicio" if p.es_servicio else f"{float(p.stock_actual):g}",
+            )
+            for p in prods
+        ]
+        from gui.modal_buscador import ModalBuscador
 
-        # --- PANEL CENTRAL: TICKET (TREEVIEW) ---
-        estilo = ttk.Style()
-        estilo.theme_use("default")
-        estilo.configure("Treeview", background="#2b2b2b", foreground="white", rowheight=30, fieldbackground="#2b2b2b", borderwidth=0)
-        estilo.map('Treeview', background=[('selected', '#1f538d')])
-        estilo.configure("Treeview.Heading", background="#1f538d", foreground="white", relief="flat", font=('Arial', 10, 'bold'))
+        ModalBuscador(
+            parent=self.frame.winfo_toplevel(),
+            titulo="Catálogo de Productos y Servicios",
+            columnas=("Código", "Descripción", "Categoría", "Precio", "Stock"),
+            anchos=[120, 260, 120, 90, 80],
+            datos=datos,
+            callback=self._producto_desde_catalogo,
+        )
 
-        columnas = ("ID", "Descripcion", "Cantidad", "Precio U.", "Subtotal")
-        self.tabla = ttk.Treeview(self.frame, columns=columnas, show="headings", height=8)
-        
-        self.tabla.heading("ID", text="Codigo")
-        self.tabla.column("ID", width=60, anchor="center")
-        self.tabla.heading("Descripcion", text="Descripción del Artículo")
-        self.tabla.column("Descripcion", width=300)
-        self.tabla.heading("Cantidad", text="Cant.")
-        self.tabla.column("Cantidad", width=80, anchor="center")
-        self.tabla.heading("Precio U.", text="Precio U.")
-        self.tabla.column("Precio U.", width=100, anchor="center")
-        self.tabla.heading("Subtotal", text="Subtotal")
-        self.tabla.column("Subtotal", width=100, anchor="center")
-        
-        self.tabla.pack(fill="both", expand=True, padx=20, pady=10)
+    def _producto_desde_catalogo(self, valores):
+        self.entrada_codigo.set(valores[0])
+        self.agregar_al_carrito()
 
-        # --- PANEL INFERIOR: COBRO ---
-        self.frame_cobro = ctk.CTkFrame(self.frame)
-        self.frame_cobro.pack(fill="x", padx=20, pady=10)
-        
-        self.etiqueta_total = ctk.CTkLabel(self.frame_cobro, text="Total: $0.00", font=ctk.CTkFont(size=28, weight="bold"), text_color="#4caf50")
-        self.etiqueta_total.pack(side="left", padx=20, pady=15)
-        
-        # Este boton ahora abre la ventana flotante en lugar de cobrar directamente
-        self.boton_abrir_cobro = ctk.CTkButton(self.frame_cobro, text="Cobrar (F12)", font=ctk.CTkFont(size=18, weight="bold"), height=50, command=self.abrir_ventana_cobro)
-        self.boton_abrir_cobro.pack(side="right", padx=20, pady=15)
-        
-        # Puedes presionar F12 en tu teclado para abrir la ventana de cobro rapido
-        self.frame.bind_all("<F12>", lambda e: self.abrir_ventana_cobro())
-
-    # --- LÓGICA DE AGREGAR PRODUCTOS ---
-    def agregar_al_carrito(self, event=None):
+    # --- CARRITO ---
+    def agregar_al_carrito(self, _event=None):
         codigo = self.entrada_codigo.get().strip()
         if not codigo:
+            self.entrada_codigo.focus_input()
             return
 
         try:
-            cantidad = float(self.entrada_cantidad.get())
-            
-            # Ahora busca estrictamente por el codigo de barras
-            producto = inventario.obtener_producto_por_codigo(codigo)
-            
-            if not producto:
-                messagebox.showerror("No encontrado", f"El código '{codigo}' no existe.")
-                self.entrada_codigo.delete(0, 'end')
-                self.entrada_codigo.focus()
-                return
-                
-            id_prod = producto.id_producto
-            stock_disponible = float(producto.stock_actual)
-            
-            cantidad_en_carrito = sum(item['cantidad'] for item in self.carrito if item['id_producto'] == id_prod)
-            if (cantidad + cantidad_en_carrito) > stock_disponible:
-                messagebox.showwarning("Stock Insuficiente", f"Stock superado. Disponibles: {stock_disponible}.")
-                self.entrada_codigo.delete(0, 'end')
-                return
-                
-            precio = float(producto.precio_venta)
-            subtotal = cantidad * precio
-            
-            self.carrito.append({
-                'id_producto': id_prod,
-                'descripcion': producto.descripcion,
-                'cantidad': cantidad,
-                'precio_unitario': precio,
-                'subtotal': subtotal
-            })
-            
-            self.tabla.insert("", "end", values=(id_prod, producto.descripcion, cantidad, f"${precio:.2f}", f"${subtotal:.2f}"))
-            self.total_venta += subtotal
-            self.etiqueta_total.configure(text=f"Total: ${self.total_venta:.2f}")
-            
-            self.entrada_codigo.delete(0, 'end')
-            self.entrada_cantidad.delete(0, 'end')
-            self.entrada_cantidad.insert(0, "1")
-            self.entrada_codigo.focus()
-            
+            cantidad = float(self.entrada_cantidad.get().replace(",", "."))
         except ValueError:
-            messagebox.showerror("Error", "Revisa la cantidad ingresada.")
+            mostrar_toast(self.frame.winfo_toplevel(), "La cantidad debe ser un número válido.", "error")
+            self.entrada_cantidad.focus_input()
+            return
+        if cantidad <= 0:
+            mostrar_toast(self.frame.winfo_toplevel(), "La cantidad debe ser mayor a cero.", "error")
+            self.entrada_cantidad.focus_input()
+            return
 
-    # --- LÓGICA DE LA VENTANA FLOTANTE DE COBRO ---
-    def abrir_ventana_cobro(self):
+        producto = inventario.obtener_producto_por_codigo(codigo)
+        if not producto:
+            mostrar_toast(self.frame.winfo_toplevel(), f"El código '{codigo}' no existe.", "error")
+            self._limpiar_captura()
+            return
+
+        id_prod = producto.id_producto
+        es_servicio = bool(producto.es_servicio)
+        stock_disponible = float(producto.stock_actual or 0)
+        en_carrito = sum(i["cantidad"] for i in self.carrito if i["id_producto"] == id_prod)
+
+        if not es_servicio and (cantidad + en_carrito > stock_disponible):
+            messagebox.showwarning(
+                "Stock insuficiente",
+                f"Disponibles: {stock_disponible:g}\nYa en el ticket: {en_carrito:g}",
+            )
+            self._limpiar_captura()
+            return
+
+        precio_base = float(producto.precio_venta)
+        descripcion_prod = producto.descripcion
+        oferta = crud_promociones.verificar_oferta_activa(id_prod)
+        if oferta:
+            porcentaje = float(oferta["porcentaje"])
+            precio_final = round(precio_base * (1 - porcentaje / 100), 2)
+            descripcion_prod = f"{descripcion_prod}  [OFERTA -{porcentaje:g}%]"
+        else:
+            precio_final = precio_base
+
+        for item in self.carrito:
+            if item["id_producto"] == id_prod and item["precio_unitario"] == precio_final:
+                item["cantidad"] += cantidad
+                item["subtotal"] = round(item["cantidad"] * precio_final, 2)
+                break
+        else:
+            self.carrito.append(
+                {
+                    "id_producto": id_prod,
+                    "codigo": producto.codigo_barras,
+                    "descripcion": descripcion_prod,
+                    "cantidad": cantidad,
+                    "precio_unitario": precio_final,
+                    "subtotal": round(cantidad * precio_final, 2),
+                    "es_servicio": es_servicio,
+                    "stock_disponible": stock_disponible,
+                }
+            )
+
+        self._redibujar_tabla()
+        self._limpiar_captura()
+
+    def ajustar_cantidad(self, delta: int):
+        sel = self.tabla.obtener_seleccion()
+        if not sel:
+            return
+        idx = sel[1]
+        item = self.carrito[idx]
+        nueva_cant = item["cantidad"] + delta
+        if nueva_cant <= 0:
+            del self.carrito[idx]
+        else:
+            if not item["es_servicio"] and nueva_cant > item["stock_disponible"]:
+                mostrar_toast(
+                    self.frame.winfo_toplevel(),
+                    f"Stock máximo alcanzado ({item['stock_disponible']:g}).",
+                    "aviso",
+                )
+                return
+            item["cantidad"] = nueva_cant
+            item["subtotal"] = round(nueva_cant * item["precio_unitario"], 2)
+        self._redibujar_tabla()
+        if idx < len(self.carrito):
+            iid = str(idx)
+            if self.tabla.tree.exists(iid):
+                self.tabla.tree.selection_set(iid)
+                self.tabla.tree.focus(iid)
+
+    def quitar_seleccionado(self):
+        sel = self.tabla.obtener_seleccion()
+        if not sel:
+            return
+        del self.carrito[sel[1]]
+        self._redibujar_tabla()
+        self.entrada_codigo.focus_input()
+
+    def cancelar_venta(self):
         if not self.carrito:
-            messagebox.showwarning("Aviso", "El ticket está vacío.")
+            return
+        if messagebox.askyesno("Cancelar venta", "¿Deseas vaciar el ticket actual?"):
+            self._reiniciar_venta()
+            mostrar_toast(self.frame.winfo_toplevel(), "Ticket cancelado.", "info")
+
+    def _reiniciar_venta(self):
+        self.carrito.clear()
+        self._redibujar_tabla()
+        self.cliente_seleccionado((ID_PUBLICO_GENERAL, NOMBRE_PUBLICO_GENERAL))
+        self._limpiar_captura()
+
+    # --- COBRO ---
+    def abrir_ventana_cobro(self):
+        if not self.frame.winfo_exists():
+            return
+        if not self.carrito:
+            mostrar_toast(self.frame.winfo_toplevel(), "El ticket está vacío.", "aviso")
+            return
+        if self.modal is not None and self.modal.winfo_exists():
+            self.modal.focus()
             return
 
-        # 1. Crear ventana flotante (TopLevel)
-        self.modal = ctk.CTkToplevel(self.frame)
+        self.modal = tk.Toplevel(self.frame)
         self.modal.title("Confirmar Pago")
-        self.modal.geometry("400x450")
-        self.modal.attributes("-topmost", True) # Mantener siempre arriba
-        
-        # 2. DIBUJAR LOS ELEMENTOS PRIMERO
-        ctk.CTkLabel(self.modal, text="Resumen de Cobro", font=ctk.CTkFont(size=22, weight="bold")).pack(pady=20)
-        
-        ctk.CTkLabel(self.modal, text="TOTAL A PAGAR:", font=ctk.CTkFont(size=16)).pack()
-        ctk.CTkLabel(self.modal, text=f"${self.total_venta:.2f}", font=ctk.CTkFont(size=35, weight="bold"), text_color="#4caf50").pack(pady=5)
-        
-        ctk.CTkLabel(self.modal, text="Efectivo Recibido:", font=ctk.CTkFont(size=16)).pack(pady=(20, 5))
-        
-        self.entrada_pago_modal = ctk.CTkEntry(self.modal, font=ctk.CTkFont(size=24), justify="center", height=40, width=200)
-        self.entrada_pago_modal.pack()
-        
-        self.etiqueta_cambio = ctk.CTkLabel(self.modal, text="Cambio: $0.00", font=ctk.CTkFont(size=24, weight="bold"), text_color="#2196F3")
-        self.etiqueta_cambio.pack(pady=25)
+        self.modal.configure(bg=tema.FONDO)
+        self.modal.resizable(False, False)
+        self.modal.transient(self.frame.winfo_toplevel())
+        centrar_ventana(self.modal, 430, 440)
 
-        self.boton_confirmar = ctk.CTkButton(self.modal, text="Confirmar Venta e Imprimir", font=ctk.CTkFont(size=16, weight="bold"), height=45, command=self.procesar_venta_final)
-        self.boton_confirmar.pack(pady=10)
+        card = tk.Frame(
+            self.modal, bg=tema.PANEL, highlightthickness=1, highlightbackground=tema.BORDE
+        )
+        card.pack(fill="both", expand=True, padx=16, pady=16)
 
-        # 3. ASIGNAR LOS EVENTOS (El cálculo automático)
-        self.entrada_pago_modal.bind("<KeyRelease>", self.calcular_cambio_real)
-        self.entrada_pago_modal.bind("<Return>", lambda e: self.procesar_venta_final())
+        tk.Label(
+            card, text="Confirmar Cobro", font=tema.fuente(15, True), fg=tema.TEXTO, bg=tema.PANEL
+        ).pack(pady=(16, 8))
 
-        # 4. APLICAR EL BLOQUEO Y EL ENFOQUE AL FINAL (La solución al error)
-        self.entrada_pago_modal.focus()
-        self.modal.grab_set()
+        caja_tot = tk.Frame(
+            card, bg=tema.TARJETA, highlightthickness=1, highlightbackground=tema.BORDE
+        )
+        caja_tot.pack(fill="x", padx=22, pady=(4, 12))
+        tk.Label(
+            caja_tot, text="TOTAL A PAGAR", font=tema.fuente(8, True), fg=tema.TEXTO_SUAVE, bg=tema.TARJETA
+        ).pack(pady=(8, 0))
+        tk.Label(
+            caja_tot, text=f"${self.total_venta:,.2f}", font=tema.fuente(26, True), fg=tema.EXITO, bg=tema.TARJETA
+        ).pack(pady=(0, 8))
 
-    def calcular_cambio_real(self, event=None):
+        tk.Label(
+            card, text="Efectivo recibido", font=tema.fuente(10, True), fg=tema.TEXTO_SECUNDARIO, bg=tema.PANEL
+        ).pack(pady=(2, 4))
+
+        self.entrada_pago_modal = EntradaModerna(
+            card, font=tema.fuente(17, True), justify="center", width=16, pady=7
+        )
+        self.entrada_pago_modal.pack(padx=60)
+
+        rapidos = tk.Frame(card, bg=tema.PANEL)
+        rapidos.pack(pady=(10, 4))
+        for etiqueta, valor in [
+            ("Exacto", self.total_venta),
+            ("$50", 50),
+            ("$100", 100),
+            ("$200", 200),
+            ("$500", 500),
+        ]:
+            BotonPlano(
+                rapidos,
+                text=etiqueta,
+                bg=tema.SECUNDARIO,
+                hover=tema.PRIMARIO,
+                font=tema.fuente(9, True),
+                padx=10,
+                pady=4,
+                command=lambda v=valor: self._establecer_pago(v),
+            ).pack(side="left", padx=3)
+
+        self.etiqueta_cambio = tk.Label(
+            card, text="Cambio: $0.00", font=tema.fuente(15, True), fg=tema.ACENTO, bg=tema.PANEL
+        )
+        self.etiqueta_cambio.pack(pady=(12, 14))
+
+        self.boton_confirmar = BotonPlano(
+            card,
+            text="Confirmar Venta e Imprimir",
+            bg=tema.EXITO,
+            hover=tema.EXITO_HOVER,
+            font=tema.fuente(11, True),
+            pady=10,
+            command=self.procesar_venta_final,
+        )
+        self.boton_confirmar.pack(fill="x", padx=28, pady=(0, 14))
+
+        self.entrada_pago_modal.bind_input("<KeyRelease>", self.calcular_cambio_real)
+        self.entrada_pago_modal.bind_input("<Return>", lambda _e: self.procesar_venta_final())
+        self.modal.bind("<Escape>", lambda _e: self.modal.destroy())
+        self.modal.after(40, self.entrada_pago_modal.focus_input)
+        self.modal.after(40, self.modal.grab_set)
+
+    def _establecer_pago(self, monto: float):
+        self.entrada_pago_modal.set(f"{monto:.2f}")
+        self.calcular_cambio_real()
+
+    def _leer_monto(self):
+        texto = self.entrada_pago_modal.get().strip().replace("$", "").replace(",", "")
+        return float(texto) if texto else None
+
+    def calcular_cambio_real(self, _event=None):
         try:
-            texto = self.entrada_pago_modal.get()
-            if not texto:
-                self.etiqueta_cambio.configure(text="Cambio: $0.00", text_color="#2196F3")
-                return
-                
-            monto_recibido = float(texto)
-            cambio = monto_recibido - self.total_venta
-            
-            if cambio >= 0:
-                self.etiqueta_cambio.configure(text=f"Cambio: ${cambio:.2f}", text_color="#4caf50")
-            else:
-                self.etiqueta_cambio.configure(text="Falta dinero", text_color="#f44336")
+            monto = self._leer_monto()
         except ValueError:
-            self.etiqueta_cambio.configure(text="Inválido", text_color="#f44336")
+            self.etiqueta_cambio.configure(text="Monto inválido", fg=tema.PELIGRO)
+            return
+        if monto is None:
+            self.etiqueta_cambio.configure(text="Cambio: $0.00", fg=tema.ACENTO)
+            return
+        cambio = round(monto - self.total_venta, 2)
+        if cambio >= 0:
+            self.etiqueta_cambio.configure(text=f"Cambio: ${cambio:,.2f}", fg=tema.EXITO)
+        else:
+            self.etiqueta_cambio.configure(text=f"Faltan ${-cambio:,.2f}", fg=tema.PELIGRO)
 
     def procesar_venta_final(self):
+        if self.procesando:
+            return
         try:
-            monto_recibido = float(self.entrada_pago_modal.get())
-            cambio = monto_recibido - self.total_venta
-            
-            if cambio < 0:
-                messagebox.showerror("Error", "Falta dinero para completar la venta.", parent=self.modal)
-                return
-                
-            # -- AQUÍ ESTÁ EL ARREGLO PARA QUE EL BOTÓN FUNCIONE --
-            # 1. Leemos el NOMBRE que está seleccionado visualmente en la ventana principal
-            nombre_seleccionado = self.combo_cliente.get()
-            
-            # 2. Traducimos ese nombre a un ID real usando nuestro diccionario interno
-            # Si no lo encuentra, usa el ID 1 (público general) por seguridad
-            id_cliente = self.diccionario_clientes.get(nombre_seleccionado, 1) 
-            
-            # 3. Registrar en SQL (Como ya tienes Triggers y Vistas, esto será muy rápido)
-            id_venta = operaciones.registrar_venta(
+            monto_recibido = self._leer_monto()
+        except ValueError:
+            monto_recibido = None
+        if monto_recibido is None:
+            messagebox.showerror("Error", "Ingresa un monto válido.", parent=self.modal)
+            return
+        cambio = round(monto_recibido - self.total_venta, 2)
+        if cambio < 0:
+            messagebox.showerror("Error", "El efectivo no cubre el total.", parent=self.modal)
+            return
+
+        self.procesando = True
+        self.boton_confirmar.set_estado("disabled")
+        self.boton_confirmar.configure(text="Procesando...")
+        try:
+            nombre_cliente = self.entrada_cliente.get()
+            id_venta, err_venta = operaciones.registrar_venta_detallado(
                 id_usuario=self.usuario_actual.id_usuario,
-                id_cliente=id_cliente,
+                id_cliente=self.id_cliente,
                 total=self.total_venta,
                 monto_recibido=monto_recibido,
                 cambio_devuelto=cambio,
-                lista_productos=self.carrito
+                lista_productos=self.carrito,
             )
-            
-            if id_venta:
-                # 1. Obtenemos el nombre que está en el ComboBox
-                nombre_cliente_ticket = self.combo_cliente.get()
-                
-                # 2. Se lo enviamos a la función del ticket (agregamos el cuarto parámetro)
-                ruta_pdf = self.generar_ticket_termico(id_venta, monto_recibido, cambio, nombre_cliente_ticket)
-                
-                messagebox.showinfo("Éxito", f"Venta #{id_venta} registrada con éxito.", parent=self.modal)
-                
-                # 4. LIMPIEZA FINAL: CERRAR VENTANA Y BORRAR TICKET
-                # Primero destruimos el modal
-                self.modal.destroy()
-                
-                # Luego limpiamos la pantalla de atrás
-                self.carrito.clear()
-                self.total_venta = 0.0
-                self.etiqueta_total.configure(text="Total: $0.00")
-                for item in self.tabla.get_children():
-                    self.tabla.delete(item)
-                
-                # Devolvemos el foco a la caja de texto para el lector
-                self.entrada_codigo.focus()
-            else:
-                messagebox.showerror("Error", "Problema crítico al guardar en base de datos. Venta cancelada.", parent=self.modal)
-                # No cerramos el modal para que el cajero pueda intentarlo de nuevo o revisar
-                
-        except ValueError:
-            messagebox.showerror("Error", "Por favor ingresa un monto válido (números).", parent=self.modal)
-        except Exception as e:
-            # Captura cualquier otro error y muéstralo en terminal (revisa tu terminal si esto sale)
-            print(f"Error inesperado al cobrar: {e}")
-            messagebox.showerror("Error", f"Error inesperado: {e}", parent=self.modal)
-    
-    def generar_ticket_termico(self, id_venta, monto_recibido, cambio, nombre_cliente):
-        if not os.path.exists("tickets"):
-            os.makedirs("tickets")
-            
-        # Ruta de la imagen del logo (ajusta la extensión .png o .jpg si es necesario)
-        ruta_logo = "assets/logopape.png"
-        
-        # --- NUEVA LÓGICA DE ALTURA DINÁMICA ---
-        # Aumentamos la altura dinámica base aún más (de 140 a 160mm) 
-        # para dar espacio al logo más grande y evitar amontonamiento.
-        altura_dinamica = 140 + (len(self.carrito) * 8)
-        
-        # Usamos FPDF con un tamaño personalizado de 80mm de ancho (ancho típico de ticket térmico)
-        pdf = FPDF(orientation='P', unit='mm', format=(80, altura_dinamica))
+            if not id_venta:
+                messagebox.showerror("No se pudo registrar la venta", err_venta, parent=self.modal)
+                return
+
+            aviso_ticket = ""
+            try:
+                ruta_pdf = self.generar_ticket_termico(
+                    id_venta,
+                    self.carrito,
+                    self.total_venta,
+                    monto_recibido,
+                    cambio,
+                    nombre_cliente,
+                    self.usuario_actual.nombre_completo,
+                )
+                aviso_ticket = f" · Ticket: {os.path.basename(ruta_pdf)}"
+            except Exception:
+                log.exception("Error generando ticket de la venta %s", id_venta)
+                aviso_ticket = " (Ticket PDF no generado)"
+
+            self.modal.destroy()
+            self._reiniciar_venta()
+            mostrar_toast(
+                self.frame.winfo_toplevel(),
+                f"Venta #{id_venta} registrada · Cambio: ${cambio:,.2f}{aviso_ticket}",
+                "exito",
+                duracion_ms=3600,
+            )
+        finally:
+            self.procesando = False
+            if self.modal is not None and self.modal.winfo_exists():
+                self.boton_confirmar.configure(text="Confirmar Venta e Imprimir")
+                self.boton_confirmar.set_estado("normal")
+
+    # --- HISTORIAL DE VENTAS ---
+    def abrir_historial_ventas(self):
+        ventana = tk.Toplevel(self.frame)
+        ventana.title("Historial de Ventas Recientes")
+        ventana.configure(bg=tema.FONDO)
+        ventana.minsize(860, 460)
+        ventana.transient(self.frame.winfo_toplevel())
+        centrar_ventana(ventana, 960, 560)
+
+        cab = tk.Frame(ventana, bg=tema.FONDO)
+        cab.pack(fill="x", padx=16, pady=(14, 6))
+        tk.Label(
+            cab, text="Historial de Ventas", font=tema.fuente(14, True), fg=tema.TEXTO, bg=tema.FONDO
+        ).pack(side="left")
+        tk.Label(
+            cab, text="Últimas 200 ventas registradas", font=tema.fuente(9), fg=tema.TEXTO_SUAVE, bg=tema.FONDO
+        ).pack(side="right")
+
+        tabla_hist = TablaModerna(
+            ventana,
+            columnas=[
+                ("id", "Ticket #", 76, "center"),
+                ("fecha", "Fecha y Hora", 148, "center"),
+                ("cliente", "Cliente", 220, "w"),
+                ("cajero", "Cajero", 100, "center"),
+                ("items", "Arts.", 55, "center"),
+                ("total", "Total", 105, "e"),
+                ("estado", "Estado", 108, "center"),
+            ],
+            placeholder_busqueda="Buscar por # ticket, cliente, cajero o fecha...",
+            tam_pagina=25,
+            nombre_export="historial_ventas",
+            altura=13,
+        )
+        tabla_hist.pack(fill="both", expand=True, padx=16, pady=(4, 10))
+
+        ventas = operaciones.obtener_historial_ventas(200)
+        tabla_hist.cargar_datos(
+            [(v[0], v[1], v[2], v[3], v[4], f"${float(v[5]):,.2f}", v[6]) for v in ventas]
+        )
+
+        def _reimprimir():
+            sel = tabla_hist.obtener_seleccion()
+            if not sel:
+                mostrar_toast(ventana, "Selecciona una venta primero.", "aviso")
+                return
+            cab_v, items_v = operaciones.obtener_detalle_venta(int(sel[0][0]))
+            if not cab_v:
+                mostrar_toast(ventana, "No se encontró el detalle de la venta.", "error")
+                return
+            ruta = self.generar_ticket_termico(
+                cab_v["id_venta"],
+                items_v,
+                cab_v["total"],
+                cab_v["monto_recibido"],
+                cab_v["cambio_devuelto"],
+                cab_v["cliente"],
+                cab_v["cajero"],
+            )
+            mostrar_toast(ventana, f"Ticket reimpreso: {os.path.basename(ruta)}", "exito")
+
+        pie = tk.Frame(ventana, bg=tema.FONDO)
+        pie.pack(fill="x", padx=16, pady=(0, 14))
+        BotonPlano(
+            pie, text="Cerrar", bg=tema.SECUNDARIO, hover=tema.SECUNDARIO_HOVER, padx=16, pady=6,
+            command=ventana.destroy,
+        ).pack(side="right", padx=(8, 0))
+        BotonPlano(
+            pie, text="Reimprimir Ticket PDF", bg=tema.PRIMARIO, hover=tema.PRIMARIO_HOVER, padx=16, pady=6,
+            command=_reimprimir,
+        ).pack(side="right")
+
+        ventana.bind("<Escape>", lambda _e: ventana.destroy())
+
+    # --- TICKET PDF ---
+    @staticmethod
+    def generar_ticket_termico(
+        id_venta: int,
+        items: list[dict],
+        total: float,
+        monto_recibido: float,
+        cambio: float,
+        nombre_cliente: str,
+        nombre_cajero: str,
+    ) -> str:
+        carpeta_tickets = carpeta_datos("tickets")
+
+        altura_dinamica = 135 + (len(items) * 6)
+        pdf = FPDF(orientation="P", unit="mm", format=(80, altura_dinamica))
         pdf.add_page()
-        pdf.set_margins(5, 5, 5) # Márgenes muy pequeños para aprovechar el papel
+        pdf.set_margins(5, 5, 5)
         pdf.set_auto_page_break(auto=True, margin=5)
-        
-        # --- DIBUJAR LOGOTIPO CENTRADO Y MÁS GRANDE (CORRECCIÓN) ---
-        # Definimos la posición Y inicial
         pdf.set_y(5)
-        
-        # Verificamos si la imagen del logo existe
+
+        ruta_logo = ruta_recurso("assets/logopape.png")
         if os.path.exists(ruta_logo):
-            # CALCULOS PARA CENTRADO Y TAMAÑO
-            # Ancho de página: 80mm
-            # Queremos un logo mucho más grande para mejorar la visibilidad.
-            logo_width = 60 # Antes era 30. Aumentamos al doble.
-            
-            # Cálculo de centrado (x):
-            # x = (PageWidth - LogoWidth) / 2 = (80 - 60) / 2 = 10mm
-            pos_x = 10 
-            pos_y = 5 # Mantenemos la posición vertical inicial
-            
-            # Insertar la imagen con las nuevas medidas y posición
-            # fpdf2 mantiene el aspecto ratio si solo se da un 'w'
-            pdf.image(ruta_logo, x=pos_x, y=pos_y, w=logo_width)
-            
-            # AUMENTAR EL BRINCO DE LÍNEA PARA EVITAR SOLAPAMIENTO
-            # El logo es mucho más grande, así que necesitamos más espacio debajo.
-            # Antes: pdf.ln(22). Ahora calculamos un espacio seguro.
-            pdf.ln(25) 
+            pdf.image(ruta_logo, x=15, y=5, w=50)
+            pdf.ln(24)
         else:
-            # Plan de respaldo si no hay logo
-            pdf.set_font("Courier", 'B', 14)
-            pdf.cell(70, 6, txt="PAPELERÍA PAPE", ln=True, align='C')
+            pdf.set_font("Courier", "B", 13)
+            pdf.cell(70, 6, _texto_pdf("PAPELERIA PAPE"), ln=True, align="C")
             pdf.ln(2)
-        
-        # --- EL RESTO DEL TICKET QUEDA IGUAL ---
-        # Información de la papelería
+
         pdf.set_font("Courier", size=8)
-        pdf.cell(70, 4, txt="RFC: PAPE123456789", ln=True, align='C')
-        pdf.cell(70, 4, txt="Dir: Arandas, Jalisco", ln=True, align='C')
+        pdf.cell(70, 4, _texto_pdf("RFC: PAPE123456789"), ln=True, align="C")
+        pdf.cell(70, 4, _texto_pdf("Dir: Arandas, Jalisco"), ln=True, align="C")
         pdf.ln(2)
-        
-        # Información de la venta
-        pdf.cell(70, 4, txt=f"Ticket No: {id_venta}", ln=True, align='C')
-        pdf.cell(70, 4, txt=f"Fecha: {datetime.now().strftime('%d/%m/%Y %H:%M')}", ln=True, align='C')
-        
-        # Nombre del cliente
-        pdf.set_font("Courier", 'B', 8)
-        pdf.cell(70, 4, txt=f"CLIENTE: {nombre_cliente[:30]}", ln=True, align='C')
-        
-        # Atendió
+        pdf.cell(70, 4, _texto_pdf(f"Ticket No: #{id_venta}"), ln=True, align="C")
+        pdf.cell(70, 4, _texto_pdf(f"Fecha: {datetime.now().strftime('%d/%m/%Y %H:%M')}"), ln=True, align="C")
+        pdf.set_font("Courier", "B", 8)
+        pdf.cell(70, 4, _texto_pdf(f"CLIENTE: {nombre_cliente[:28]}"), ln=True, align="C")
         pdf.set_font("Courier", size=8)
-        pdf.cell(70, 4, txt=f"Atendió: {self.usuario_actual.nombre_completo[:15]}", ln=True, align='C')
+        pdf.cell(70, 4, _texto_pdf(f"Atendio: {nombre_cajero[:22]}"), ln=True, align="C")
         pdf.ln(2)
-        
-        # Línea divisoria
-        pdf.cell(70, 3, txt="-"*35, ln=True, align='C')
-        
-        # Detalles de productos (Tabla compacta)
-        pdf.set_font("Courier", 'B', 8)
-        pdf.cell(35, 4, txt="Artículo", border=0)
-        pdf.cell(10, 4, txt="Cant", border=0, align='C')
-        pdf.cell(25, 4, txt="Importe", border=0, align='R')
+        pdf.cell(70, 3, "-" * 35, ln=True, align="C")
+
+        pdf.set_font("Courier", "B", 8)
+        pdf.cell(36, 4, _texto_pdf("Articulo"), border=0)
+        pdf.cell(10, 4, _texto_pdf("Cant"), border=0, align="C")
+        pdf.cell(24, 4, _texto_pdf("Importe"), border=0, align="R")
         pdf.ln(4)
-        
         pdf.set_font("Courier", size=8)
-        for item in self.carrito:
-            # Cortamos descripciones muy largas
-            desc = item['descripcion'][:15]
-            pdf.cell(35, 4, txt=desc, border=0)
-            pdf.cell(10, 4, txt=str(int(item['cantidad'])), border=0, align='C')
-            pdf.cell(25, 4, txt=f"${item['subtotal']:.2f}", border=0, align='R')
+
+        for item in items:
+            desc = _texto_pdf(item["descripcion"][:18])
+            pdf.cell(36, 4, desc, border=0)
+            pdf.cell(10, 4, f"{item['cantidad']:g}", border=0, align="C")
+            pdf.cell(24, 4, f"${item['subtotal']:,.2f}", border=0, align="R")
             pdf.ln(4)
-            
-        # Línea divisoria
-        pdf.cell(70, 3, txt="-"*35, ln=True, align='C')
-        
-        # Totales destacados
-        pdf.set_font("Courier", 'B', 10)
-        pdf.cell(40, 5, txt="TOTAL:", border=0, align='R')
-        pdf.cell(30, 5, txt=f"${self.total_venta:.2f}", border=0, align='R')
+
+        pdf.cell(70, 3, "-" * 35, ln=True, align="C")
+        pdf.set_font("Courier", "B", 10)
+        pdf.cell(40, 5, "TOTAL:", border=0, align="R")
+        pdf.cell(30, 5, f"${total:,.2f}", border=0, align="R")
         pdf.ln(6)
-        
         pdf.set_font("Courier", size=8)
-        pdf.cell(40, 4, txt="Efectivo:", border=0, align='R')
-        pdf.cell(30, 4, txt=f"${monto_recibido:.2f}", border=0, align='R')
+        pdf.cell(40, 4, "Efectivo:", border=0, align="R")
+        pdf.cell(30, 4, f"${monto_recibido:,.2f}", border=0, align="R")
         pdf.ln(4)
-        
-        pdf.cell(40, 4, txt="Cambio:", border=0, align='R')
-        pdf.cell(30, 4, txt=f"${cambio:.2f}", border=0, align='R')
+        pdf.cell(40, 4, "Cambio:", border=0, align="R")
+        pdf.cell(30, 4, f"${cambio:,.2f}", border=0, align="R")
         pdf.ln(8)
-        
-        # Pie de ticket
-        pdf.set_font("Courier", 'I', 8)
-        pdf.cell(70, 4, txt="¡Gracias por su compra!", ln=True, align='C')
-        
-        # Guardar el archivo con un nombre único
-        nombre_archivo = f"tickets/Ticket_{id_venta}_{datetime.now().strftime('%H%M%S')}.pdf"
+        pdf.set_font("Courier", "I", 8)
+        pdf.cell(70, 4, _texto_pdf("Gracias por su compra!"), ln=True, align="C")
+
+        nombre_archivo = os.path.join(
+            carpeta_tickets,
+            f"Ticket_{id_venta}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf",
+        )
         pdf.output(nombre_archivo)
         return nombre_archivo

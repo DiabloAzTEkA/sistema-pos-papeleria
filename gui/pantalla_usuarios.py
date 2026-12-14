@@ -1,173 +1,194 @@
-import customtkinter as ctk
-from tkinter import ttk, messagebox
+"""Pantalla de administración de personal y roles nativa y ligera."""
+import tkinter as tk
+from tkinter import messagebox, ttk
+
 import database.crud_usuarios as crud_usuarios
+from gui import tema
+from gui.componentes import (
+    BotonPlano,
+    EncabezadoModulo,
+    TablaModerna,
+    TarjetaFormulario,
+    mostrar_toast,
+)
+
 
 class PantallaUsuarios:
     def __init__(self, frame_padre):
-        self.id_seleccionado = None 
-        
-        self.frame = ctk.CTkFrame(frame_padre, corner_radius=0, fg_color="transparent")
-        self.frame.pack(fill="both", expand=True)
-        
-        ctk.CTkLabel(self.frame, text="Gestión de Personal", font=ctk.CTkFont(size=22, weight="bold")).pack(pady=15)
+        self.id_seleccionado: int | None = None
 
-        self.contenedor = ctk.CTkFrame(self.frame, fg_color="transparent")
-        self.contenedor.pack(fill="both", expand=True, padx=20, pady=10)
-        
-        # --- LADO IZQUIERDO: FORMULARIO ---
-        self.frame_form = ctk.CTkFrame(self.contenedor, width=300)
-        self.frame_form.pack(side="left", fill="y", padx=(0, 20))
-        
-        ctk.CTkLabel(self.frame_form, text="Datos del Usuario", font=ctk.CTkFont(size=16, weight="bold")).pack(pady=10)
-        self.entrada_nombre = ctk.CTkEntry(self.frame_form, placeholder_text="Nombre Completo", width=250)
-        self.entrada_nombre.pack(pady=10, padx=20)
-        self.entrada_username = ctk.CTkEntry(self.frame_form, placeholder_text="Nombre de Usuario (Login)", width=250)
-        self.entrada_username.pack(pady=10, padx=20)
-        self.entrada_pass = ctk.CTkEntry(self.frame_form, placeholder_text="Contraseña", show="*", width=250)
-        self.entrada_pass.pack(pady=10, padx=20)
-        self.combo_rol = ctk.CTkComboBox(self.frame_form, values=["Administrador", "Encargado", "Cajero"], width=250)
-        self.combo_rol.pack(pady=10, padx=20)
-        self.combo_rol.set("Cajero")
-        
-        self.frame_botones = ctk.CTkFrame(self.frame_form, fg_color="transparent")
-        self.frame_botones.pack(pady=20)
-        self.boton_guardar = ctk.CTkButton(self.frame_botones, text="Registrar Nuevo", fg_color="#2e7d32", command=self.registrar_usuario)
-        self.boton_guardar.pack(pady=5)
-        self.boton_actualizar = ctk.CTkButton(self.frame_botones, text="Actualizar Datos", fg_color="#1976D2", state="disabled", command=self.modificar_usuario)
-        self.boton_actualizar.pack(pady=5)
-        self.boton_eliminar = ctk.CTkButton(self.frame_botones, text="Eliminar Usuario", fg_color="#d32f2f", state="disabled", command=self.borrar_usuario)
-        self.boton_eliminar.pack(pady=5)
-        self.boton_limpiar = ctk.CTkButton(self.frame_botones, text="Limpiar / Cancelar", fg_color="gray", command=self.limpiar_formulario)
-        self.boton_limpiar.pack(pady=5)
+        self.frame = tk.Frame(frame_padre, bg=tema.PANEL)
+        self.frame.pack(fill="both", expand=True, padx=18, pady=14)
 
-        # --- LADO DERECHO: TABLA ESTILIZADA ---
-        self.frame_tabla = ctk.CTkFrame(self.contenedor)
-        self.frame_tabla.pack(side="right", fill="both", expand=True)
+        EncabezadoModulo(
+            self.frame,
+            titulo="Gestión de Personal",
+            subtitulo="Cuentas de usuario, contraseñas cifradas (PBKDF2) y permisos por rol",
+            color_acento="#6366f1",
+        ).pack(fill="x", pady=(0, 12))
 
-        # Configuración del estilo de la tabla (Treeview) para que combine con Pape POS
-        estilo = ttk.Style()
-        estilo.theme_use("default")
-        
-        # Colores que combinan con el modo oscuro de CustomTkinter
-        estilo.configure("Treeview", 
-                         background="#2b2b2b", 
-                         foreground="white", 
-                         rowheight=30, 
-                         fieldbackground="#2b2b2b", 
-                         borderwidth=0)
-        
-        # Color de selección (Azul estándar de CTK)
-        estilo.map('Treeview', background=[('selected', '#1f538d')])
-        
-        # Estilo de los encabezados
-        estilo.configure("Treeview.Heading", 
-                         background="#1f538d", 
-                         foreground="white", 
-                         relief="flat", 
-                         font=('Arial', 10, 'bold'))
+        contenedor = tk.Frame(self.frame, bg=tema.PANEL)
+        contenedor.pack(fill="both", expand=True)
 
-        columnas = ("ID", "Nombre", "Usuario", "Rol")
-        self.tabla = ttk.Treeview(self.frame_tabla, columns=columnas, show="headings")
-        
-        for col in columnas:
-            self.tabla.heading(col, text=col)
-            self.tabla.column(col, anchor="center", width=100)
-        
-        self.tabla.pack(fill="both", expand=True, padx=10, pady=10)
-        self.tabla.bind("<ButtonRelease-1>", self.seleccionar_usuario)
-        
+        form = TarjetaFormulario(
+            contenedor,
+            titulo="Datos del Usuario",
+            subtitulo="El rol define los módulos accesibles",
+            ancho=310,
+        )
+        form.pack(side="left", fill="y", padx=(0, 12))
+
+        form.etiqueta("Nombre Completo *")
+        self.entrada_nombre = form.entrada("Ej: Ana López García")
+
+        form.etiqueta("Nombre de Usuario (Login) *")
+        self.entrada_username = form.entrada("Ej: alopez")
+
+        form.etiqueta("Contraseña *")
+        self.entrada_pass = form.entrada("Mínimo 6 caracteres", show="•")
+
+        form.etiqueta("Rol de Acceso")
+        self._var_rol = tk.StringVar(value="Cajero")
+        self.combo_rol = ttk.Combobox(
+            form.cuerpo,
+            textvariable=self._var_rol,
+            values=("Administrador", "Encargado", "Cajero"),
+            state="readonly",
+            style="Pape.TCombobox",
+            font=tema.fuente(10),
+        )
+        self.combo_rol.pack(fill="x", pady=(0, 8))
+
+        btns = tk.Frame(form.cuerpo, bg=tema.TARJETA)
+        btns.pack(fill="x", pady=(10, 0))
+        btns.grid_columnconfigure((0, 1), weight=1)
+
+        self.boton_guardar = BotonPlano(btns, text="Registrar", bg=tema.EXITO, hover=tema.EXITO_HOVER, pady=7, command=self.registrar_usuario)
+        self.boton_guardar.grid(row=0, column=0, padx=(0, 4), pady=3, sticky="ew")
+
+        self.boton_limpiar = BotonPlano(btns, text="Limpiar", bg=tema.SECUNDARIO, hover=tema.SECUNDARIO_HOVER, pady=7, command=self.limpiar_formulario)
+        self.boton_limpiar.grid(row=0, column=1, padx=(4, 0), pady=3, sticky="ew")
+
+        self.boton_actualizar = BotonPlano(btns, text="Actualizar", bg=tema.PRIMARIO, hover=tema.PRIMARIO_HOVER, state="disabled", pady=7, command=self.modificar_usuario)
+        self.boton_actualizar.grid(row=1, column=0, padx=(0, 4), pady=3, sticky="ew")
+
+        self.boton_eliminar = BotonPlano(btns, text="Dar de Baja", bg=tema.PELIGRO, hover=tema.PELIGRO_HOVER, state="disabled", pady=7, command=self.borrar_usuario)
+        self.boton_eliminar.grid(row=1, column=1, padx=(4, 0), pady=3, sticky="ew")
+
+        self.tabla = TablaModerna(
+            contenedor,
+            columnas=[
+                ("id", "ID", 60, "center"),
+                ("nombre", "Nombre Completo", 280, "w"),
+                ("usuario", "Usuario (Login)", 170, "center"),
+                ("rol", "Rol", 140, "center"),
+            ],
+            placeholder_busqueda="Buscar por nombre, usuario o rol...",
+            tam_pagina=25,
+            nombre_export="personal_pape",
+            on_seleccion=self.seleccionar_usuario,
+        )
+        self.tabla.pack(side="right", fill="both", expand=True)
+
+        self.cargar_datos()
+
+    def refrescar(self):
         self.cargar_datos()
 
     def cargar_datos(self):
-        # 1. Limpieza visual total
-        for item in self.tabla.get_children():
-            self.tabla.delete(item)
-            
-        # 2. Obtener datos del backend
         usuarios = crud_usuarios.obtener_usuarios()
-        
-        # 3. Validar si llegaron datos
-        if not usuarios:
-            print("Aviso: No se encontraron usuarios activos en la base de datos.")
-            return
+        filas = [(u.id_usuario, u.nombre_completo, u.username, u.rol) for u in usuarios]
+        self.tabla.cargar_datos(
+            filas,
+            metas=usuarios,
+            tags_fn=lambda _v, u: "info" if (u.rol or "").lower() == "administrador" else None,
+        )
 
-        # 4. Insertar en la tabla
-        for u in usuarios:
-            self.tabla.insert("", "end", values=(u.id_usuario, u.nombre_completo, u.username, u.rol))
-    def limpiar_formulario(self):
+    def limpiar_formulario(self, deseleccionar: bool = True):
         self.id_seleccionado = None
-        self.entrada_pass.configure(state="normal")
-        self.entrada_nombre.delete(0, 'end')
-        self.entrada_username.delete(0, 'end')
-        self.entrada_pass.delete(0, 'end')
-        
-        # Restaurar placeholders para evitar el error visual
-        self.entrada_nombre.configure(placeholder_text="Nombre Completo")
-        self.entrada_username.configure(placeholder_text="Nombre de Usuario (Login)")
-        self.entrada_pass.configure(placeholder_text="Contraseña")
-        
-        self.combo_rol.set("Cajero")
-        self.boton_guardar.configure(state="normal")
-        self.boton_actualizar.configure(state="disabled")
-        self.boton_eliminar.configure(state="disabled")
-        self.frame.focus()
+        self.entrada_nombre.clear()
+        self.entrada_username.clear()
+        self.entrada_pass.clear()
+        self.entrada_pass.set_placeholder("Mínimo 6 caracteres")
+        self.combo_rol.configure(state="readonly")
+        self._var_rol.set("Cajero")
+        if deseleccionar:
+            self.tabla.limpiar_seleccion()
+        self.boton_guardar.set_estado("normal")
+        self.boton_actualizar.set_estado("disabled")
+        self.boton_eliminar.set_estado("disabled")
 
-    def seleccionar_usuario(self, event):
-        item = self.tabla.focus()
-        if not item: return
-        valores = self.tabla.item(item, "values")
-        if not valores: return
-        
-        self.id_seleccionado = int(valores[0])
-        self.entrada_nombre.delete(0, 'end')
-        self.entrada_nombre.insert(0, valores[1])
-        self.entrada_username.delete(0, 'end')
-        self.entrada_username.insert(0, valores[2])
-        self.combo_rol.set(valores[3])
-        
-        self.entrada_pass.configure(state="normal")
-        self.entrada_pass.delete(0, 'end')
-        self.entrada_pass.configure(state="disabled", placeholder_text="Protegida (Solo lectura)")
-        
-        self.boton_guardar.configure(state="disabled")
-        self.boton_actualizar.configure(state="normal")
-        self.boton_eliminar.configure(state="normal")
+    def seleccionar_usuario(self, _valores, usuario):
+        if usuario is None:
+            return
+        self.id_seleccionado = int(usuario.id_usuario)
+        self.entrada_nombre.set(usuario.nombre_completo)
+        self.entrada_username.set(usuario.username)
+        self._var_rol.set(usuario.rol)
+        self.combo_rol.configure(state="disabled" if self.id_seleccionado == 1 else "readonly")
+
+        self.entrada_pass.clear()
+        self.entrada_pass.set_placeholder("Nueva contraseña (opcional)")
+
+        self.boton_guardar.set_estado("disabled")
+        self.boton_actualizar.set_estado("normal")
+        self.boton_eliminar.set_estado("disabled" if self.id_seleccionado == 1 else "normal")
 
     def registrar_usuario(self):
-        nombre, user, pw, rol = self.entrada_nombre.get(), self.entrada_username.get(), self.entrada_pass.get(), self.combo_rol.get()
-        if not nombre or not user or not pw: 
-            messagebox.showwarning("Atención", "Faltan datos.")
+        nombre = self.entrada_nombre.get().strip()
+        user = self.entrada_username.get().strip()
+        pw, rol = self.entrada_pass.get(), self._var_rol.get()
+        if not nombre or not user or not pw:
+            mostrar_toast(self.frame.winfo_toplevel(), "Completa nombre, usuario y contraseña.", "aviso")
             return
-            
-        crud_usuarios.crear_usuario(nombre, user, pw, rol)
-        messagebox.showinfo("Éxito", "Usuario registrado.")
+        if len(pw) < 6:
+            mostrar_toast(self.frame.winfo_toplevel(), "La contraseña debe tener al menos 6 caracteres.", "aviso")
+            return
+
+        exito, mensaje = crud_usuarios.crear_usuario(nombre, user, pw, rol)
+        if not exito:
+            messagebox.showerror("Error", mensaje)
+            return
+        mostrar_toast(self.frame.winfo_toplevel(), mensaje, "exito")
         self.limpiar_formulario()
-        
-        # Le damos 200 milisegundos a SQL Server para terminar de guardar
-        self.frame.after(200, self.cargar_datos) 
+        self.cargar_datos()
 
     def modificar_usuario(self):
-        if not self.id_seleccionado: return
-        nombre, user, rol = self.entrada_nombre.get(), self.entrada_username.get(), self.combo_rol.get()
-        
-        crud_usuarios.actualizar_usuario(self.id_seleccionado, nombre, user, rol)
-        messagebox.showinfo("Éxito", "Usuario actualizado.")
+        if not self.id_seleccionado:
+            return
+        nombre = self.entrada_nombre.get().strip()
+        user = self.entrada_username.get().strip()
+        rol, nueva_pw = self._var_rol.get(), self.entrada_pass.get()
+        if not nombre or not user:
+            mostrar_toast(self.frame.winfo_toplevel(), "Nombre y usuario son obligatorios.", "aviso")
+            return
+        if nueva_pw and len(nueva_pw) < 6:
+            mostrar_toast(self.frame.winfo_toplevel(), "La contraseña debe tener al menos 6 caracteres.", "aviso")
+            return
+
+        exito, mensaje = crud_usuarios.actualizar_usuario(
+            self.id_seleccionado, nombre, user, rol, nueva_pw or None
+        )
+        if not exito:
+            messagebox.showerror("Error", mensaje)
+            return
+        mostrar_toast(
+            self.frame.winfo_toplevel(),
+            mensaje + (" Contraseña actualizada." if nueva_pw else ""),
+            "exito",
+        )
         self.limpiar_formulario()
-        
-        # Retraso táctico para refrescar
-        self.frame.after(200, self.cargar_datos) 
+        self.cargar_datos()
 
     def borrar_usuario(self):
-        if not self.id_seleccionado or self.id_seleccionado == 1: return
-        
-        if messagebox.askyesno("Confirmar", "¿Eliminar este usuario?"):
-            # Ahora la función nos devuelve dos variables: exito (True/False) y el mensaje
+        if not self.id_seleccionado or self.id_seleccionado == 1:
+            mostrar_toast(self.frame.winfo_toplevel(), "El administrador principal está protegido.", "aviso")
+            return
+        if messagebox.askyesno("Confirmar baja", "¿Dar de baja a este usuario?"):
             exito, mensaje = crud_usuarios.eliminar_usuario(self.id_seleccionado)
-            
             if exito:
-                messagebox.showinfo("Éxito", mensaje)
+                mostrar_toast(self.frame.winfo_toplevel(), mensaje, "exito")
                 self.limpiar_formulario()
-                self.frame.after(200, self.cargar_datos)
+                self.cargar_datos()
             else:
-                # Si exito es False, mostramos el error de SQL Server en una alerta roja
                 messagebox.showerror("Bloqueo de Seguridad", mensaje)

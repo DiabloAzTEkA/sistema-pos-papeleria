@@ -1,29 +1,57 @@
-from database.conexion import conectar
+"""Operaciones validadas de registro de compras a proveedores."""
+import logging
 
-def registrar_compra(id_proveedor, id_usuario, total, lista_productos):
-    conexion = conectar()
-    if conexion:
-        try:
-            cursor = conexion.cursor()
-            conexion.autocommit = False 
-            
-            sql_compra = "INSERT INTO compras (id_proveedor, id_usuario, fecha_hora, total, estado) OUTPUT INSERTED.id_compra VALUES (?, ?, GETDATE(), ?, 'Completada')"
-            cursor.execute(sql_compra, (id_proveedor, id_usuario, total))
-            id_compra = cursor.fetchone()[0]
-            
-            sql_detalle = "INSERT INTO detalle_compras (id_compra, id_producto, cantidad, precio_unitario, subtotal) VALUES (?, ?, ?, ?, ?)"
-            sql_stock = "UPDATE productos_y_servicios SET stock_actual = stock_actual + ? WHERE id_producto = ?"
-            
-            for item in lista_productos:
-                cursor.execute(sql_detalle, (id_compra, item['id_producto'], item['cantidad'], item['precio_unitario'], item['subtotal']))
-                cursor.execute(sql_stock, (item['cantidad'], item['id_producto']))
-            
-            conexion.commit()
-            print(f"Compra #{id_compra} registrada. Inventario actualizado (+).")
-        except Exception as e:
-            conexion.rollback()
-            print(f"Error al registrar la compra. Transaccion cancelada: {e}")
-        finally:
-            conexion.autocommit = True
-            conexion.close()
-            
+from database.conexion import obtener_conexion
+from database.seguridad import sesion, validar_numero
+
+log = logging.getLogger(__name__)
+
+
+def registrar_compra(
+    id_proveedor: int,
+    id_usuario: int,
+    total: float,
+    lista_productos: list[dict],
+) -> tuple[bool, str, int | None]:
+    """Registra una compra atómicamente; `tg_aumentar_stock_compra` actualiza el stock."""
+    if not sesion.tiene_rol("Administrador", "Encargado"):
+        return False, "Permiso denegado para registrar compras.", None
+    if not lista_productos:
+        return False, "La lista de productos está vacía.", None
+
+    detalles_limpios = []
+    total_calculado = 0.0
+    for item in lista_productos:
+        ok_c, cant, err_c = validar_numero(item.get("cantidad"), minimo=0.0001, maximo=100_000, nombre="cantidad")
+        if not ok_c:
+            return False, err_c, None
+        ok_p, precio, err_p = validar_numero(item.get("precio_unitario"), minimo=0.0, maximo=10_000_000, nombre="precio")
+        if not ok_p:
+            return False, err_p, None
+        sub = round(cant * precio, 2)
+        total_calculado = round(total_calculado + sub, 2)
+        detalles_limpios.append((int(item["id_producto"]), cant, round(precio, 2), sub))
+
+    try:
+        with obtener_conexion(inmediata=True) as conexion:
+            cursor = conexion.execute(
+                """
+                INSERT INTO compras (id_proveedor, id_usuario, fecha_hora, total, estado)
+                VALUES (?, ?, datetime('now', 'localtime'), ?, 'Completada')
+                """,
+                (id_proveedor, id_usuario, total_calculado),
+            )
+            id_compra = cursor.lastrowid
+
+            conexion.executemany(
+                """
+                INSERT INTO detalle_compras
+                    (id_compra, id_producto, cantidad, precio_unitario, subtotal)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                [(id_compra, d[0], d[1], d[2], d[3]) for d in detalles_limpios],
+            )
+        return True, f"Compra #{id_compra} registrada e inventario actualizado.", id_compra
+    except Exception:
+        log.exception("Error al registrar la compra")
+        return False, "No se pudo registrar la compra.", None
